@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# 密钥与本机配置（.env.example 是模板，可入库）
+.env
+.idea/
+
+# 运行产物与缓存（均可再生）
+.cache*/
+out/
+_backup_docs_rewrite/
+
+# 系统文件
+Thumbs.db
+.DS_Store

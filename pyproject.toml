@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "paperlens"
+version = "1.0.0"
+description = "PaperLens：英文论文 PDF → 英中对照 + 论证结构批注的单文件 HTML"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "openai",
+    "pymupdf",
+    "jinja2",
+    "pydantic>=2.0",
+]
+
+[project.scripts]
+paperlens = "paperref.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ doc.title }} · 双栏批注</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Serif+SC:wght@400;600&display=swap" rel="stylesheet">
+<style>{% include "style.css" %}</style>
+</head>
+<body>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="eyebrow">{% if doc.venue %}{{ doc.venue }} · {% endif %}{% if doc.year %}{{ doc.year }} · {% endif %}原文精读与论证结构批注</div>
+    <h1 class="papertitle">{{ doc.title }}</h1>
+    {% if sk.title_zh %}<p class="title-zh">{{ sk.title_zh }}</p>{% endif %}
+    <div class="meta">
+      {% if course %}<span class="chip course">课程：<b>{{ course }}</b> · 学术文献精读与论证分析</span>{% endif %}
+      {% if doc.authors %}<span class="chip">作者：{{ doc.authors|join(' · ') }}</span>{% endif %}
+      {% if doc.doi %}<span class="chip">DOI：{{ doc.doi }}</span>{% endif %}
+      <span class="chip">全文 <b>{{ doc.n_pages }}</b> 页 · <b>{{ units|length }}</b> 段 · <b>{{ chapters|length }}</b> 节</span>
+      <span class="chip">生成耗时 <b>{{ '%.1f'|format(stats.seconds) }}</b> s · 输出 <b>{{ total }}</b> tok</span>
+    </div>
+
+    <div class="legend-box" id="legend">
+      <span class="legend-title">图例 Legend</span>
+      {% for key, zh, en in dims %}
+      <button class="lg" data-dim="{{ key }}" aria-pressed="false"><span class="sw" style="background:var(--c-{{ key }})"></span>{{ zh }} <span class="en">{{ en }}</span></button>
+      {% endfor %}
+      <button class="lg-reset" id="lgReset">全部显示</button>
+    </div>
+  </div>
+</header>
+
+<nav class="chapnav" id="chapnav" aria-label="章节导航">
+  <div class="wrap">
+    <span class="brand">批注本</span>
+    {% for ch in chapters %}
+    <a href="#c-{{ ch.slug }}"><span class="t"><span class="num">{{ ch.num|num2 }}</span>{{ ch.title_zh }}</span></a>
+    {% endfor %}
+    <a href="#c-skeleton"><span class="t"><span class="num">◆</span>论证总览</span></a>
+    <div class="progress"><i id="pbar"></i></div>
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+{% for ch in chapters %}
+  <section class="chapter">
+    <div class="chapter-head" id="c-{{ ch.slug }}">
+      <span class="ch-num">{{ ch.num|num2 }}</span>
+      <h2>{{ ch.title_zh }}{% if ch.slug not in ['front', 'back-matter'] %}<em>{{ ch.title }} · {{ ch.count }} 段</em>{% else %}<em>{{ ch.count }} 段</em>{% endif %}</h2>
+      {% if ch.lede %}<p class="ch-lede">{{ ch.lede }}</p>{% endif %}
+    </div>
+
+    {% for u in units if u.chapter == ch.slug %}
+    {% if u.subhead %}
+    <div class="subhead">{{ u.subhead }}<em>{{ u.subhead_en }}</em></div>
+    {% endif %}
+    <article class="unit" id="{{ u.id }}">
+      <div class="col-en">
+        <div class="pnum">¶ {{ u.order }} · p.{{ u.page }}</div>
+        <p class="en">{{ u.en_html|safe }}</p>
+        {% if u.zh %}
+        <div class="zh">
+          <span class="zh-tag">中文译文 · 意译</span>
+          <p>{{ u.zh }}</p>
+        </div>
+        {% endif %}
+      </div>
+      <aside class="notes">
+        {% if u.note.function or u.note.role %}
+        <div class="note" style="--accent:var(--b-{{ u.highlights[0].tag if u.highlights else 'thesis' }})">
+          <div class="fn">{{ u.note.function or '段落批注' }}</div>
+          {% if u.note.role %}<div class="nrow"><span class="nlab">逻辑角色</span><p>{{ u.note.role }}</p></div>{% endif %}
+          {% if u.note.technique %}<div class="nrow"><span class="nlab">论证技巧</span><p>{{ u.note.technique }}</p></div>{% endif %}
+          {% if u.note.weakness %}<div class="nrow"><span class="nlab">潜在漏洞</span><p>{{ u.note.weakness }}</p></div>{% endif %}
+          {% if u.supports %}<div class="nrow"><span class="nlab">论证链</span><p>{% for s in u.supports %}<span class="k">{{ s }}</span> {% endfor %}</p></div>{% endif %}
+        </div>
+        {% endif %}
+      </aside>
+    </article>
+    {% endfor %}
+  </section>
+{% endfor %}
+
+  <section class="overview" id="c-skeleton">
+    <div class="ov-head">
+      <span class="kicker">Argument Map · 全文论证结构总览</span>
+      <h2>{{ sk.headline or '全文论证结构总览' }}</h2>
+      <p>下列五步对应正文的五个论证环节；每一步都标注了其承担的证明义务与所依赖的前提条件。</p>
+    </div>
+
+    {% if sk.chain %}
+    <div class="flow">
+      {% for st in sk.chain %}
+      <div class="step">
+        <div class="s-num">{{ loop.index|num2 }}</div>
+        <span class="s-t">{{ st.stage }}</span>
+        <p><b>{{ st.lead }}</b> {{ st.detail }}</p>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="verdict">
+      {% if sk.one_line_thesis %}
+      <div class="vcard thesis-line">
+        <span class="vlab">核心主张 · 一句话版本</span>
+        <p class="quote">「{{ sk.one_line_thesis }}」</p>
+      </div>
+      {% endif %}
+      {% if sk.strongest %}
+      <div class="vcard strong">
+        <span class="vlab s">论证最强处</span>
+        <p>{{ sk.strongest }}</p>
+      </div>
+      {% endif %}
+      {% if sk.weakest %}
+      <div class="vcard weak">
+        <span class="vlab w">论证最弱处</span>
+        <p>{{ sk.weakest }}</p>
+      </div>
+      {% endif %}
+    </div>
+  </section>
+
+  <footer class="foot">
+    <span>{{ doc.title }}</span>
+    <span>抽取 {{ '%.2f'|format(0.0) }}s · 模型调用 {{ stats.calls|length }} 次 · 缓存命中 {{ stats.cache_hits }} · 高亮丢弃 {{ stats.dropped_quotes }}</span>
+  </footer>
+</div>
+</main>
+
+<script>{% include "app.js" %}</script>
+</body>
+</html>
