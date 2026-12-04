@@ -86,12 +86,6 @@ cp .env.example .env      # Windows PowerShell: Copy-Item .env.example .env
 paperlens paper.pdf --provider mock
 ```
 
-**真实调用（默认即 DeepSeek）：**
-
-```bash
-paperlens paper.pdf --concurrency 8 --course 创新实践
-```
-
 不指定 `-o` 时，输出自动命名为 `out/<输入文件名>.html`，多篇论文互不覆盖。
 
 **并发基准测试：**
@@ -102,18 +96,11 @@ paperlens paper.pdf --provider mock --bench
 
 依次以 1 / 2 / 4 / 8 / 16 并发运行，打印墙钟时间与加速比。
 
-### 在 PyCharm 中运行
-
-1. `File → Settings → Project → Python Interpreter`：选择项目下的 `.venv`。
-2. `Run → Edit Configurations → + → Python` 新建运行配置：
-   - 运行方式选择 **module name**，填 `paperref.cli`；
-   - **Parameters**：`$FilePrompt$ --concurrency 8`（运行时弹窗选择 PDF；
-     输出名自动取自 PDF 文件名）；
-   - **Working directory**：项目根目录；
-   - 密钥放在 `.env` 中，**不要写进运行配置的环境变量**——勾选
-     "Store as project file" 后运行配置会随仓库共享，写入密钥会造成泄露。
-3. 勾选 "Store as project file" 可将运行配置保存为 `.run/*.run.xml`
-   随仓库提交，他人克隆后开箱即用。
+### 运行
+```bash
+python -m paperref.cli $FilePrompt$ --concurrency 8 --model deepseek-flash --no-thinking
+```
+默认deepseek-flash，关闭思考模式
 
 ## 配置参考
 
@@ -125,7 +112,7 @@ paperlens paper.pdf --provider mock --bench
 |---|---|---|
 | `PAPERREF_API_KEY` | API 密钥（真实调用必填） | 空 |
 | `PAPERREF_BASE_URL` | OpenAI 兼容 API 地址 | `https://api.deepseek.com/v1` |
-| `PAPERREF_MODEL` | 模型名 | `deepseek-chat` |
+| `PAPERREF_MODEL` | 模型名 | `deepseek-flash` |
 
 ### 预置厂商（`--provider`）
 
@@ -156,6 +143,7 @@ paperlens paper.pdf --provider mock --bench
 | `--mock-tps` | mock 模式模拟的生成速度（token/s） | `25` |
 | `--no-thinking` | 关闭模型思考模式（deepseek-flash 等默认开启思考的模型建议加上） | 关闭 |
 | `--no-cache` | 使用隔离缓存目录（不复用默认缓存） | 关闭 |
+| `--model-xxxx` |选择调用的模型| deepseek-flash |
 
 ## 项目结构
 
