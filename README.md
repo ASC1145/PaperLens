@@ -80,6 +80,13 @@ cp .env.example .env      # Windows PowerShell: Copy-Item .env.example .env
 
 ## 快速开始
 
+### 运行
+```bash
+python -m paperref.cli $FilePrompt$ --concurrency 8 --model deepseek-flash --no-thinking
+```
+安装依赖、配置密钥后点击运行即可 （默认deepseek-flash，关闭思考模式）
+
+### 验证与测试
 **Mock 模式（无需 API key，验证全流程）：**
 
 ```bash
@@ -96,11 +103,7 @@ paperlens paper.pdf --provider mock --bench
 
 依次以 1 / 2 / 4 / 8 / 16 并发运行，打印墙钟时间与加速比。
 
-### 运行
-```bash
-python -m paperref.cli $FilePrompt$ --concurrency 8 --model deepseek-flash --no-thinking
-```
-默认deepseek-flash，关闭思考模式
+
 
 ## 配置参考
 
