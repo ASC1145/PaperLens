@@ -15,6 +15,9 @@ JSON（译文、批注、原文引用片段），从而在保证原文零改写�
 ## 特性
 
 - **双栏 PDF 解析**：还原双栏阅读顺序，过滤页眉页脚 / 版权信息 / 参考文献，修复跨栏断词；按编号深度识别章节层级，导航只展示一级章节。
+- **英文扫描页 OCR**：逐页判断文字层是否可用，扫描页由本机识别并在正文标注 OCR 来源。文字页和扫描页可混排。
+- **图表、公式与原页**：文字版 PDF 中可定位的图表和独立公式按原貌截取，插在相邻段落旁。点击页码可展开原页，点击图片可放大或切换到实际大小。图片内嵌在 HTML 中，可离线阅读。
+- **表格与公式复用**：可展开结构清晰的表格、复制到电子表格或下载 CSV。简单独立公式可复制 LaTeX。原图始终保留，方便逐项核对。
 - **两阶段批注**：Pass 1 抽取全文论证骨架、章节中文名与五步论证链；Pass 2 逐段生成译文、五维高亮与批注，并引用骨架节点形成论证链。
 - **原文零改写**：LLM 不复制原文、不输出 HTML；高亮以原文子串（quote）回填，定位失败自动丢弃并计数。
 - **并发与缓存**：Pass 2 基于 `asyncio` 并发执行，段落级内容哈希缓存支持增量重跑（重跑命中缓存不产生费用）。
@@ -25,9 +28,9 @@ JSON（译文、批注、原文引用片段），从而在保证原文零改写�
 
 ```
 paper.pdf
-   │  extract.py        PyMuPDF 确定性抽取：双栏还原 / 噪声过滤 / 章节层级 / 段落合并
+   │  extract.py        PyMuPDF 文字抽取 / 本地 OCR / 图表公式截图 / 原页预览
    ▼
-PaperDoc / Paragraph[]  （段落 id、章节、页码、bbox、原文）
+PaperDoc                段落、原页和图表，只有提取的文字进入模型提示词
    │  prompts.py + llm.py
    │    Pass 1：全文 → 论证骨架 + 章节译名 + 论证链 JSON（1 次调用，串行）
    │    Pass 2：逐段 → 译文 + 高亮片段 + 批注 JSON（N 次调用，并发）
@@ -66,6 +69,39 @@ pip install -e .
 PYTHONPATH**。不想安装时也可从源码运行：设置 `PYTHONPATH=src` 后执行
 `python -m paperref.cli`。
 
+### 英文扫描件
+
+在项目根目录使用现有虚拟环境即可。若系统已经安装了 Tesseract 英文数据，也可将
+`TESSDATA_PREFIX` 指向包含 `eng.traineddata` 的目录。项目会优先使用该环境变量，
+然后查找项目的 `.cache/tessdata/`，最后尝试 PyMuPDF 的系统路径探测。
+
+新克隆的项目不带语言包。需要时在项目根目录用 PowerShell 下载一次官方英文数据，
+不修改全局 Python 环境。运行时程序不会自动联网下载。
+
+```powershell
+$dir = New-Item -ItemType Directory -Force -Path '.\.cache\tessdata'
+$file = Join-Path $dir.FullName 'eng.traineddata'
+if (-not (Test-Path -LiteralPath $file)) {
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata' -OutFile $file
+}
+if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2') {
+    throw '英文 OCR 数据与 tessdata_fast 4.1.0 不一致，请检查文件。'
+}
+```
+
+正常运行原命令即可。首轮未识别出文字或英文词占比偏低时，会尝试调整方向或渲染分辨率，最多重试一次。
+重试仍不理想时，请按页面提示核对原页。缺少语言包或识别失败的页面仍能查看，其他页照常处理。
+OCR 和图片裁剪均在本机完成，真实翻译时识别出的正文会发送给配置的模型服务。
+全篇没有可批注正文时，仍可浏览原页和提取到的表格、公式，无需初始化模型客户端。
+
+### 从阅读页复制表格和公式
+
+用原命令重新生成 HTML，在截图下展开相应面板。没有正文的页面可在“原页预览”中展开面板。
+
+- 选择“复制表格 (TSV)”后可直接粘贴到 Excel。选择“下载 CSV”可保存带 UTF-8 BOM 的文件。为避免表格软件将单元格当成公式执行，两种导出都会给疑似公式的文本加上前导单引号，普通负数保留原值。
+- 选择“复制 LaTeX”可获得不含数学定界符的表达式，例如 `E = mc^{2}`。请对照截图核对符号和上下标。
+- 浏览器限制自动复制时，页面会选中文本，按 `Ctrl+C` 即可手动复制。提取和导出均可离线进行，图片、单元格和公式转写不会额外提交给模型。
+
 ## 配置密钥
 
 复制模板文件并填入你自己的密钥：
@@ -91,6 +127,13 @@ python -m paperref.cli $FilePrompt$ --concurrency 8 --model deepseek-flash --no-
 
 ```bash
 paperlens paper.pdf --provider mock
+```
+
+此模式会实际抽取 PDF、执行所需的本地 OCR 和页面渲染，译文与论证分析为模拟数据。
+回归测试使用临时生成的 PDF，不访问模型服务。真实 OCR 用例需要项目目录下的英文数据。
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 不指定 `-o` 时，输出自动命名为 `out/<输入文件名>.html`，多篇论文互不覆盖。
@@ -153,6 +196,9 @@ paperlens paper.pdf --provider mock --bench
 ```
 src/paperref/
   extract.py     PDF 结构化抽取（双栏还原、噪声过滤、章节层级、跨栏续接）
+  ocr.py         英文扫描页检测、识别、低质量重试与段落重组
+  visuals.py     图表与公式定位、表格单元格提取、截图与原页渲染
+  formula.py     根据原生字符、字号与基线转写简单公式
   schema.py      Pydantic 数据契约（全项目唯一的接口定义）
   prompts.py     两个 Pass 的提示词模板与组装逻辑
   llm.py         API 客户端（并发 / 重试 / 记账 / .env 加载）与 MockClient
@@ -209,7 +255,8 @@ Mock 模式实测（`--mock-tps 25`，26 段）墙钟约 105 s，与公式预测
 
 ## 已知局限
 
-- 表格、公式、图片不进入正文流，仅保留位置信息（`bbox` / `page`）。
-- 参考文献与致谢默认截断。
-- 不支持扫描版 PDF（无文字层），需先行 OCR。
+- 英文 OCR 可能误读低清、倾斜、手写内容或数学符号。扫描页中的图表、公式请直接查看原页。
+- 文字页支持规则网格表、部分对齐清晰的无框表，以及简单横排独立公式。合并单元格、堆叠分式和难以判断的符号通常只保留截图。行内公式和密集矢量图有时需查看原页。提取值和转写结果用于辅助阅读，引用前请核对原文。
+- 参考文献与致谢默认从批注正文中截断。完整 HTML 仍包含这些原页，分享前请检查原文内容。使用 `--limit` 截取部分段落时只嵌入相关整页。
+- 每张原页预览在同一分辨率下选取 PNG 与 JPEG 中体积较小的一种。长文档或照片较多时 HTML 仍可能较大，扫描页识别和重试也需要额外时间。
 - 段落切分依赖版面特征，极端排版（三栏、侧边注）可能需调整 `extract.py` 中的阈值。

@@ -3,27 +3,85 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ doc.title }} · 双栏批注</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Serif+SC:wght@400;600&display=swap" rel="stylesheet">
+<title>{{ doc.title }} · {{ '双栏批注' if units else '原页预览' }}</title>
 <style>{% include "style.css" %}</style>
 </head>
 <body>
+{% set overview = units and (sk.chain or sk.one_line_thesis or sk.strongest or sk.weakest or sk.headline) %}
+{% macro page_link(page, label) -%}
+  {% if page in previews -%}
+    <a class="page-link" href="#page-{{ page }}" aria-label="查看第 {{ page }} 页原页">{{ label }}</a>
+  {%- else -%}{{ label }}{%- endif %}
+{%- endmacro %}
+
+{% macro thumbnail(src, label) %}
+  {% if src is raster_data %}
+  <button type="button" class="zoom-trigger" aria-haspopup="dialog" aria-label="放大查看{{ label }}">
+    <img src="{{ src }}" loading="lazy" decoding="async" alt="{{ label }}">
+    <span aria-hidden="true">放大查看</span>
+  </button>
+  {% else %}
+  <p class="page-warning">图片不可用，请查看原始 PDF。</p>
+  {% endif %}
+{% endmacro %}
+
+{% macro extracted_data(v, number) %}
+  {% set is_table = v.kind == 'table' and v.cells and v.cells[0] %}
+  {% if is_table or (v.kind == 'formula' and v.latex) %}
+  <details class="extracted-data" data-kind="{{ v.kind }}">
+    <summary>{% if is_table %}查看表格 {{ number }} · {{ v.cells|length }} 行 × {{ v.cells[0]|length }} 列{% else %}查看公式 {{ number }} 的 LaTeX{% endif %}</summary>
+    <p>自动提取，请对照原图核对。</p>
+    {% if is_table %}
+    {% set export = v.cells|table_export %}
+    <div class="table-scroll" tabindex="0">
+      <table aria-label="第 {{ v.page }} 页表格 {{ number }}">
+        <tbody>
+        {% for row in v.cells %}
+          <tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    <textarea class="copy-source" readonly spellcheck="false" aria-label="{{ '表格 TSV 文本' if is_table else 'LaTeX 源码' }}"{% if is_table %} hidden{% endif %}>{{ export.tsv if is_table else v.latex }}</textarea>
+    <div class="data-actions">
+      <button type="button" class="copy-data">复制{{ '表格 (TSV)' if is_table else ' LaTeX' }}</button>
+      {% if is_table %}
+      <a class="download-csv" download="paperlens-p{{ v.page }}-table-{{ number }}.csv" href="data:text/csv;charset=utf-8;base64,{{ export.csv }}">下载 CSV</a>
+      {% endif %}
+      <span class="copy-status" role="status"></span>
+    </div>
+  </details>
+  {% endif %}
+{% endmacro %}
+
+{% macro show_visuals(images) %}
+  {% for v, number in images %}
+  <figure class="visual" data-kind="{{ v.kind }}">
+    {{ thumbnail(v.src, '第 ' ~ v.page ~ ' 页' ~ visual_labels[v.kind]) }}
+    {{ extracted_data(v, number) }}
+    <figcaption>{{ visual_labels[v.kind] }} · {{ page_link(v.page, '第 ' ~ v.page ~ ' 页') }}</figcaption>
+  </figure>
+  {% endfor %}
+{% endmacro %}
 
 <header class="masthead">
   <div class="wrap">
-    <div class="eyebrow">{% if doc.venue %}{{ doc.venue }} · {% endif %}{% if doc.year %}{{ doc.year }} · {% endif %}原文精读与论证结构批注</div>
+    <div class="eyebrow">{% if doc.venue %}{{ doc.venue }} · {% endif %}{% if doc.year %}{{ doc.year }} · {% endif %}{{ '原文精读与论证结构批注' if units else '原页预览' }}</div>
     <h1 class="papertitle">{{ doc.title }}</h1>
     {% if sk.title_zh %}<p class="title-zh">{{ sk.title_zh }}</p>{% endif %}
     <div class="meta">
       {% if course %}<span class="chip course">课程：<b>{{ course }}</b> · 学术文献精读与论证分析</span>{% endif %}
       {% if doc.authors %}<span class="chip">作者：{{ doc.authors|join(' · ') }}</span>{% endif %}
       {% if doc.doi %}<span class="chip">DOI：{{ doc.doi }}</span>{% endif %}
-      <span class="chip">全文 <b>{{ doc.n_pages }}</b> 页 · <b>{{ units|length }}</b> 段 · <b>{{ chapters|length }}</b> 节</span>
+      <span class="chip">全文 <b>{{ doc.n_pages }}</b> 页{% if units %} · <b>{{ units|length }}</b> 段 · <b>{{ chapters|length }}</b> 节{% endif %}</span>
+      {% if ocr_pages %}<span class="chip">OCR 识别 <b>{{ ocr_pages|length }}</b> 页</span>{% endif %}
+      {% if units %}
       <span class="chip">生成耗时 <b>{{ '%.1f'|format(stats.seconds) }}</b> s · 输出 <b>{{ total }}</b> tok</span>
+      {% endif %}
     </div>
 
+    {% if units %}
     <div class="legend-box" id="legend">
       <span class="legend-title">图例 Legend</span>
       {% for key, zh, en in dims %}
@@ -31,6 +89,9 @@
       {% endfor %}
       <button class="lg-reset" id="lgReset">全部显示</button>
     </div>
+    {% else %}
+    <p class="no-text">未提取到可批注的正文。{% if previews %}可直接浏览下方原页，点击图片放大查看。{% endif %}</p>
+    {% endif %}
   </div>
 </header>
 
@@ -40,7 +101,8 @@
     {% for ch in chapters %}
     <a href="#c-{{ ch.slug }}"><span class="t"><span class="num">{{ ch.num|num2 }}</span>{{ ch.title_zh }}</span></a>
     {% endfor %}
-    <a href="#c-skeleton"><span class="t"><span class="num">◆</span>论证总览</span></a>
+    {% if overview %}<a href="#c-skeleton"><span class="t"><span class="num">◆</span>论证总览</span></a>{% endif %}
+    {% if previews %}<a href="#original-pages"><span class="t">原页预览 <span class="num">{{ previews|length }}</span></span></a>{% endif %}
     <div class="progress"><i id="pbar"></i></div>
   </div>
 </nav>
@@ -62,7 +124,11 @@
     {% endif %}
     <article class="unit" id="{{ u.id }}">
       <div class="col-en">
-        <div class="pnum">¶ {{ u.order }} · p.{{ u.page }}</div>
+        <div class="pnum">¶ {{ u.order }} ·
+          <span>{% for n in u.pages %}{% if not loop.first %}–{% endif %}{{ page_link(n, ('p.' if loop.first else '') ~ n) }}{% endfor %}</span>
+          {% if u.ocr %}<span class="ocr-badge">OCR 识别</span>{% endif %}
+        </div>
+        {{ show_visuals(u.before) }}
         <p class="en">{{ u.en_html|safe }}</p>
         {% if u.zh %}
         <div class="zh">
@@ -70,6 +136,7 @@
           <p>{{ u.zh }}</p>
         </div>
         {% endif %}
+        {{ show_visuals(u.after) }}
       </div>
       <aside class="notes">
         {% if u.note.function or u.note.role %}
@@ -87,11 +154,12 @@
   </section>
 {% endfor %}
 
+  {% if overview %}
   <section class="overview" id="c-skeleton">
     <div class="ov-head">
       <span class="kicker">Argument Map · 全文论证结构总览</span>
       <h2>{{ sk.headline or '全文论证结构总览' }}</h2>
-      <p>下列五步对应正文的五个论证环节；每一步都标注了其承担的证明义务与所依赖的前提条件。</p>
+      {% if sk.chain %}<p>按论证顺序查看各环节的主张与依据。</p>{% endif %}
     </div>
 
     {% if sk.chain %}
@@ -127,14 +195,48 @@
       {% endif %}
     </div>
   </section>
+  {% endif %}
+
+  {% if previews %}
+  <section class="original-pages" id="original-pages">
+    <div class="ov-head">
+      <h2>原页预览</h2>
+      {% if units %}<p>点击页码展开原页，点击图片放大查看。{% if ocr_pages %}标有 OCR 的文字来自扫描识别，请对照原页核实。{% endif %}</p>{% endif %}
+    </div>
+    <div class="page-grid">
+      {% for n, preview in previews.items() %}
+      <details class="page-preview" id="page-{{ n }}"{% if n not in text_pages %} open{% endif %}>
+        <summary>第 {{ n }} 页
+          {% if preview.ocr %}<span class="ocr-badge">OCR 识别</span>{% endif %}
+          {% if preview.warning %}<span class="page-warning">{{ preview.warning }}</span>{% endif %}
+        </summary>
+        {{ thumbnail(preview.src, '第 ' ~ n ~ ' 页原页') }}
+        {% for v, number in page_data.get(n, []) %}
+        {{ extracted_data(v, number) }}
+        {% endfor %}
+      </details>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
 
   <footer class="foot">
     <span>{{ doc.title }}</span>
-    <span>抽取 {{ '%.2f'|format(0.0) }}s · 模型调用 {{ stats.calls|length }} 次 · 缓存命中 {{ stats.cache_hits }} · 高亮丢弃 {{ stats.dropped_quotes }}</span>
+    {% if units %}<span>模型调用 {{ stats.calls|length }} 次 · 缓存命中 {{ stats.cache_hits }} · 高亮丢弃 {{ stats.dropped_quotes }}</span>{% endif %}
   </footer>
 </div>
 </main>
 
+{% if previews or doc.visuals %}
+<dialog id="image-viewer" aria-labelledby="image-title">
+  <div class="viewer-bar">
+    <strong id="image-title"></strong>
+    <button type="button" id="image-size">实际大小</button>
+    <form method="dialog"><button autofocus>关闭</button></form>
+  </div>
+  <div class="viewer-content"><img alt=""></div>
+</dialog>
+{% endif %}
 <script>{% include "app.js" %}</script>
 </body>
 </html>

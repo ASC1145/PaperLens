@@ -56,9 +56,8 @@ class Pipeline:
         self.cache_dir = Path(cache_dir)
         self.verbose = verbose
         self.limit = limit
-        self.client = (MockClient(tokens_per_sec=mock_tps,
-                                  max_concurrency=concurrency)
-                       if mock else LLMClient(self.cfg))
+        self.mock_tps = mock_tps
+        self.client = None
         self.stats = RunStats()
         self._t0 = 0.0
 
@@ -81,15 +80,29 @@ class Pipeline:
         paras = doc.paragraphs[: self.limit] if self.limit else doc.paragraphs
         self._log(f"   {len(doc.sections)} 节 / {len(paras)} 段，耗时 {time.perf_counter()-t:.2f}s")
 
-        self._log("② Pass 1：抽取全局论证骨架…")
-        sk = await self._pass1(doc, paras)
+        self._log(f"   原页 {len(doc.previews)} 页，OCR {sum(v.ocr for v in doc.previews)} 页，"
+                  f"图表及公式 {len(doc.visuals)} 处")
+        for preview in doc.previews:
+            if preview.warning:
+                self._log(f"   [!] 第 {preview.page} 页：{preview.warning}")
 
-        self._log("③ Pass 2：逐段并发批注…")
-        annos = await self._pass2(doc, paras, sk)
+        if paras:
+            self.client = (MockClient(tokens_per_sec=self.mock_tps, max_concurrency=self.concurrency)
+                           if self.mock else LLMClient(self.cfg))
+            try:
+                self._log("② Pass 1：抽取全局论证骨架…")
+                sk = await self._pass1(doc, paras)
+                self._log("③ Pass 2：逐段并发批注…")
+                annos = await self._pass2(doc, paras, sk)
+                self.stats.calls = list(self.client.stats)
+            finally:
+                await self.client.aclose()
+        else:
+            self._log("   未提取到可批注的正文，跳过模型调用，仅生成原页预览。")
+            sk, annos = Skeleton(), {}
 
         self._log("④ 渲染 HTML…")
         # 渲染前先写入已有统计，使模板能展示真实耗时与 token 用量
-        self.stats.calls = list(self.client.stats)
         self.stats.seconds = time.perf_counter() - self._t0
         html_text = render_html(doc, paras, sk, annos, self.stats, course=course)
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
@@ -97,7 +110,6 @@ class Pipeline:
 
         self.stats.seconds = time.perf_counter() - self._t0
         self.stats.finished_at = datetime.now().isoformat(timespec="seconds")
-        await self.client.aclose()
         self._log(f"   完成，总耗时 {self.stats.seconds:.1f}s → {out_path}")
         return out_path
 

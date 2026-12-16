@@ -8,8 +8,13 @@
 """
 from __future__ import annotations
 
+import base64
+import csv
+import io
+import re
+from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -17,6 +22,10 @@ from .markup import render_paragraph
 from .schema import PaperDoc, ParaAnnotation, Paragraph, RunStats, Skeleton
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[2] / "templates"
+RASTER_DATA = re.compile(r"data:image/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}")
+VISUAL_LABELS = {"figure": "插图", "table": "表格", "formula": "公式"}
+FORMULA_PREFIX = re.compile(r"^[\s\x00-\x1f\ufeff\u200b]*[=+\-@＝＋－＠]")
+SIGNED_NUMBER = re.compile(r"[+-](?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?%?")
 
 # 批注维度定义：(维度 key, 中文名称, 样式类名)
 DIMS = [
@@ -28,14 +37,37 @@ DIMS = [
 ]
 
 
+def _spreadsheet_cell(value: str) -> str:
+    """导出时将可能被电子表格执行的内容标为文本，保留带符号的数值。"""
+    if FORMULA_PREFIX.match(value) and not SIGNED_NUMBER.fullmatch(value.strip()):
+        return "'" + value
+    return value
+
+
+def _table_export(cells: List[List[str]]) -> dict:
+    """在本地生成可直接粘贴的 TSV 和带 UTF-8 BOM 的 CSV 下载内容。"""
+    rows = [[_spreadsheet_cell(cell) for cell in row] for row in cells]
+    # HTML 文件在 Windows 写出时会自动转换换行，文本域中只保留 LF。
+    tsv = io.StringIO(newline=None)
+    csv_file = io.StringIO(newline="")
+    csv.writer(tsv, delimiter="\t").writerows(rows)
+    csv.writer(csv_file).writerows(rows)
+    return {
+        "tsv": tsv.getvalue().removesuffix("\n"),
+        "csv": base64.b64encode(csv_file.getvalue().encode("utf-8-sig")).decode("ascii"),
+    }
+
+
 def _env() -> Environment:
     """构建 Jinja2 环境：启用自动转义与空白控制。"""
     env = Environment(
         loader=FileSystemLoader(str(TEMPLATE_DIR)),
-        autoescape=select_autoescape(["html", "xml"]),
+        autoescape=select_autoescape(["html", "xml", "html.j2"]),
         trim_blocks=True, lstrip_blocks=True,
     )
     env.filters["num2"] = lambda s: f"{int(s):02d}"
+    env.filters["table_export"] = _table_export
+    env.tests["raster_data"] = RASTER_DATA.fullmatch
     return env
 
 
@@ -55,6 +87,26 @@ def render_html(doc: PaperDoc, paras: List[Paragraph], sk: Skeleton,
     Returns:
         完整的单文件 HTML 字符串。
     """
+    # 全文模式保留没有正文的页面。截取部分段落时只嵌入相关页，包括跨页续段。
+    pages_by_id = {p.id: range(p.page, max(p.page, p.end_page) + 1) for p in paras}
+    text_pages = {n for pages in pages_by_id.values() for n in pages}
+    limited = len(paras) < len(doc.paragraphs)
+    previews = {v.page: v for v in doc.previews if not limited or v.page in text_pages}
+    ocr_pages = {n for n, v in previews.items() if v.ocr}
+    visuals = defaultdict(list)
+    page_data = defaultdict(list)
+    sequence = defaultdict(int)
+    for v in doc.visuals:
+        if limited and (v.page not in text_pages or (v.anchor_id and v.anchor_id not in pages_by_id)):
+            continue
+        sequence[v.page, v.kind] += 1
+        item = (v, sequence[v.page, v.kind])
+        if v.anchor_id in pages_by_id:
+            visuals[v.anchor_id, v.before].append(item)
+        elif v.page in previews and (v.cells or v.latex):
+            # 纯图页没有段落锚点，直接在原页下展示可复用内容。
+            page_data[v.page].append(item)
+
     units = []
     # 记录各章节首段，用于插入章节导语
     first_of_section = {}
@@ -72,7 +124,10 @@ def render_html(doc: PaperDoc, paras: List[Paragraph], sk: Skeleton,
         sub_start = (first_of_section.get(p.section) == p.id and p.section != ch_slug)
         units.append({
             "id": p.id,
-            "page": p.page,
+            "pages": pages_by_id[p.id],
+            "ocr": any(n in ocr_pages for n in pages_by_id[p.id]),
+            "before": visuals.get((p.id, True), []),
+            "after": visuals.get((p.id, False), []),
             "section": p.section,
             "section_title": p.section_title,
             "chapter": ch_slug,
@@ -85,7 +140,7 @@ def render_html(doc: PaperDoc, paras: List[Paragraph], sk: Skeleton,
             "lede": anno.section_lede or "",
             "note": anno.note,
             "supports": anno.supports,
-            "hl_count": len(anno.highlights),
+            "highlights": anno.highlights,
         })
 
     chapters = []
@@ -107,6 +162,8 @@ def render_html(doc: PaperDoc, paras: List[Paragraph], sk: Skeleton,
     tpl = _env().get_template("page.html.j2")
     return tpl.render(
         doc=doc, chapters=chapters, units=units, dims=DIMS,
+        previews=previews, text_pages=text_pages, ocr_pages=ocr_pages,
+        visual_labels=VISUAL_LABELS, page_data=page_data,
         sk=sk, stats=stats, course=course,
         total=stats.completion_tokens,
     )

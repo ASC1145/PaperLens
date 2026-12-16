@@ -12,11 +12,14 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from typing import Dict, List, Optional, Sequence, Tuple
 
-import fitz  # PyMuPDF
+import pymupdf as fitz
 
-from .schema import PaperDoc, Paragraph, Section
+from . import ocr
+from .schema import PagePreview, PaperDoc, Paragraph, Section, Visual
+from .visuals import detect_visuals, image_uri
 
 # --------------------------------------------------------------------------- #
 # 正则规则
@@ -95,17 +98,25 @@ def _mk_block(lines: List[dict], page: "fitz.Page") -> Optional[Block]:
     }
 
 
-def _page_blocks(page: "fitz.Page") -> List[Block]:
+def _page_blocks(page: "fitz.Page", excluded=()) -> List[Block]:
     """提取单页的文本块，附带坐标、字号、加粗与页码信息。
 
     Nature 系等期刊的章节标题与正文同块（标题为首行加粗、字号略大），
     此处将这类首行拆为独立块，否则标题永远无法被识别。
     """
     out = []
-    for b in page.get_text("dict")["blocks"]:
+    flags = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
+    for b in page.get_text("dict", flags=flags)["blocks"]:
         if b.get("type") != 0:
             continue
         lines = b["lines"]
+        if excluded:
+            # 仅去掉确实落在图表中的行，保留同一文本块中的图注或相邻正文。
+            lines = [ln for ln in lines if not any(
+                (fitz.Rect(ln["bbox"]) & area).get_area() > fitz.Rect(ln["bbox"]).get_area() * 0.7
+                for area in excluded)]
+            if not lines:
+                continue
         if len(lines) > 1:
             fl = lines[0]
             fsp = [sp for sp in fl["spans"] if sp["text"].strip()]
@@ -135,6 +146,45 @@ def _page_blocks(page: "fitz.Page") -> List[Block]:
     return out
 
 
+def _read_page(page, tessdata):
+    """优先沿用原生文字，整页 OCR 结果替换扫描底图上的零星文字，避免重复。"""
+    blocks = _page_blocks(page)
+    preview = PagePreview(page=page.number + 1, src=image_uri(page))
+    width = page.cropbox.width
+    if ocr.needs_ocr(page, blocks):
+        lines, preview.warning = ocr.recognize(page, tessdata)
+        if lines:
+            preview.ocr = True
+            return ocr.join_lines(_reading_order(lines, width)), preview, []
+        return _reading_order(blocks, width), preview, []
+
+    try:
+        images = detect_visuals(page, blocks)
+    except (ValueError, RuntimeError, OSError) as exc:
+        preview.warning = f"图表定位失败（{type(exc).__name__}），请查看原页。"
+        images = []
+    if images:
+        blocks = _page_blocks(page, [fitz.Rect(v.bbox) for v in images])
+    return _reading_order(blocks, width), preview, images
+
+
+def _anchor_visuals(visuals: List[Visual], pages: List[List[Block]]) -> None:
+    """按同页、同栏、垂直距离选择段落锚点。无正文的页面直接展示原页。"""
+    for v in visuals:
+        x0, y0, x1, y1 = v.bbox
+        candidates = [b for b in pages[v.page - 1] if b.get("pid")]
+        if not candidates:
+            continue
+
+        def distance(b):
+            overlap = min(x1, b["x1"]) - max(x0, b["x0"])
+            return (overlap <= 0, max(0, b["y0"] - y1, y0 - b["y1"]))
+
+        closest = min(candidates, key=distance)
+        v.anchor_id = closest["pid"]
+        v.before = y0 + y1 < closest["y0"] + closest["y1"]
+
+
 def _reading_order(blocks: List[Block], page_w: float) -> List[Block]:
     """还原页面阅读顺序：通栏块分带，带内先左栏后右栏。
 
@@ -146,14 +196,15 @@ def _reading_order(blocks: List[Block], page_w: float) -> List[Block]:
     x1 = max(b["x1"] for b in blocks)
     content_w = max(x1 - x0, 1.0)
 
-    wide = [b for b in blocks if (b["x1"] - b["x0"]) > content_w * FULLWIDTH]
-    narrow = [b for b in blocks if b not in wide]
+    wide, narrow = [], []
+    for b in blocks:
+        column = wide if b["x1"] - b["x0"] > content_w * FULLWIDTH else narrow
+        column.append(b)
 
     if len(narrow) < 6:                       # 窄块过少，视为单栏页
         return sorted(blocks, key=lambda b: (round(b["y0"] / 6), b["x0"]))
 
     # 依据窄块的横向中心分布判断是否确为双栏
-    centers = sorted((b["x0"] + b["x1"]) / 2 for b in narrow)
     mid = (x0 + x1) / 2
     left = [b for b in narrow if (b["x0"] + b["x1"]) / 2 < mid]
     right = [b for b in narrow if (b["x0"] + b["x1"]) / 2 >= mid]
@@ -161,24 +212,20 @@ def _reading_order(blocks: List[Block], page_w: float) -> List[Block]:
         return sorted(blocks, key=lambda b: (round(b["y0"] / 6), b["x0"]))
 
     # 以通栏块的纵坐标作为横向条带的分界
-    cuts = sorted(b["y0"] for b in wide)
-    def band_idx(b) -> int:
-        return sum(1 for c in cuts if c < b["y0"] - 2)
+    wide.sort(key=lambda b: b["y0"])
+    cuts = [b["y0"] for b in wide]
+    bands = [[] for _ in range(len(wide) + 1)]
+    for column in (left, right):
+        for b in sorted(column, key=lambda block: block["y0"]):
+            bands[bisect_left(cuts, b["y0"] - 2)].append(b)
 
     ordered: List[Block] = []
-    wide_by_band: Dict[int, List[Block]] = {}
-    for b in wide:
-        wide_by_band.setdefault(band_idx(b), []).append(b)
-
-    n_bands = max(band_idx(b) for b in blocks) + 1
-    for bidx in range(n_bands):
-        # 先输出本带内的通栏块（如图表标题），再按左右栏顺序输出
-        for w in sorted(wide_by_band.get(bidx, []), key=lambda b: b["y0"]):
-            ordered.append(w)
-        for col in (left, right):
-            col_b = [b for b in col if band_idx(b) == bidx]
-            ordered.extend(sorted(col_b, key=lambda b: b["y0"]))
-    return ordered or sorted(blocks, key=lambda b: b["y0"])
+    for bidx, band in enumerate(bands):
+        # 第 i 个通栏块是其上方左右栏的下边界，避免章节标题跑到正文之后。
+        ordered.extend(band)
+        if bidx < len(wide):
+            ordered.append(wide[bidx])
+    return ordered
 
 
 # --------------------------------------------------------------------------- #
@@ -250,25 +297,27 @@ def _looks_like_heading(text: str, size: float, body_size: float,
 # 主入口
 # --------------------------------------------------------------------------- #
 def extract(pdf_path: str, drop_references: bool = True,
-            start_at_abstract: bool = True) -> PaperDoc:
+            start_at_abstract: bool = True, *, tessdata: Optional[str] = None) -> PaperDoc:
     """解析 PDF，返回结构化论文文档。
 
     Args:
         pdf_path: PDF 文件路径。
         drop_references: 是否截断参考文献及致谢之后的内容。
         start_at_abstract: 是否从 Abstract 开始收录正文。
+        tessdata: 可选的本地英文 OCR 数据目录，需包含 eng.traineddata。
 
     Returns:
         PaperDoc: 含元数据、章节与段落的结构化文档。
     """
-    doc = fitz.open(pdf_path)
-
     pages: List[List[Block]] = []
-    for pno in range(doc.page_count):
-        page = doc[pno]
-        pages.append(_reading_order(_page_blocks(page), page.rect.width))
-    n_pages = doc.page_count
-    doc.close()
+    previews = []
+    visuals = []
+    with fitz.open(pdf_path) as doc:
+        for page in doc:
+            blocks, preview, images = _read_page(page, tessdata)
+            pages.append(blocks)
+            previews.append(preview)
+            visuals.extend(images)
 
     body_size = _body_font_size(pages)
 
@@ -276,7 +325,9 @@ def extract(pdf_path: str, drop_references: bool = True,
     first_body = 0
     for i, blocks in enumerate(pages):
         words = sum(len(str(b["text"]).split()) for b in blocks)
-        if words > 250:
+        if (words > 250 or any(re.match(r"^\s*abstract\b", b["text"], re.I)
+                               or (len(b["text"].split()) >= 20 and b["text"].count(".") >= 2)
+                               for b in blocks)):
             first_body = i
             break
 
@@ -330,8 +381,10 @@ def extract(pdf_path: str, drop_references: bool = True,
             if is_abs:
                 started = True
 
-            if _looks_like_heading(text, float(blk["size"]), body_size,
-                                   bold=bool(blk.get("bold"))):
+            # OCR 的字高来自实际墨迹范围，不能直接与原生字体磅值比较。
+            ocr_heading = blk.get("ocr") and HEADING_WORD.fullmatch(_strip_leading_num(text))
+            if ocr_heading or _looks_like_heading(text, float(blk["size"]), body_size,
+                                                  bold=bool(blk.get("bold"))):
                 title = _strip_leading_num(text)
                 slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or f"s{len(sections)}"
                 if any(s.slug == slug for s in sections):
@@ -341,7 +394,8 @@ def extract(pdf_path: str, drop_references: bool = True,
                          else 2 if re.match(r"^\d+\.\d", text) else 1)
                 # 无编号子标题：字号明显小于最近一级标题时归入当前一级章节
                 # （如 Nature 系 "Participants and environment." 10pt < 一级 11pt）
-                if (level == 1 and top_size is not None
+                if (level == 1 and top_size is not None and not ocr_heading
+                        and not re.match(r"^\d+\.?\s+", text)
                         and float(blk["size"]) < top_size - 0.05):
                     level = 2
                 if level == 1:
@@ -361,13 +415,15 @@ def extract(pdf_path: str, drop_references: bool = True,
                 continue
 
             body = _dehyphenate(text)
-            if len(body) < 45 or len(body.split()) < 8:
+            is_caption = bool(re.match(r"^(figure|table|fig\.)\s*\d", body, re.I))
+            short_sentence = (blk.get("ocr") and body.endswith((".", "?", "!"))
+                              and len(re.findall(r"\b[A-Za-z]{2,}\b", body)) >= 5)
+            if not is_caption and not short_sentence and (len(body) < 45 or len(body.split()) < 8):
                 continue          # 过短块：图注碎片、栏末孤行
             if _looks_like_table_row(body) and blk["size"] <= body_size * 1.02:
                 continue          # 表格数据行
 
             # 短块且无句末标点：判定为表格单元格或图例块，非正文
-            is_caption = bool(re.match(r"^(figure|table|fig\.)\s*\d", body, re.I))
             if not is_caption:
                 nw = len(body.split())
                 if nw < 60 and not re.search(r"[.!?]", body):
@@ -375,7 +431,7 @@ def extract(pdf_path: str, drop_references: bool = True,
                 # 表格单元格特征：块高较小（无自动换行）且句点极少；
                 # 拆标题后的正文残块可能是跨栏段落碎片，豁免此规则
                 if (nw < 80 and (blk["y1"] - blk["y0"]) < 70
-                        and body.count(".") <= 1 and not blk.get("rem")):
+                        and body.count(".") <= 1 and not blk.get("rem") and not blk.get("ocr")):
                     continue
 
             # 跨栏/跨页续接：块以小写字母开头时，视为上一段的后半部分，
@@ -395,12 +451,16 @@ def extract(pdf_path: str, drop_references: bool = True,
                         target.text = target.text.rstrip() + " " + body
                     target.text = _dehyphenate(target.text)
                     target.n_words = len(target.text.split())
+                    if target.page != blk["page"]:
+                        target.end_page = int(blk["page"])
+                    blk["pid"] = target.id
                     continue
 
             pid = f"p{len(paragraphs) + 1:02d}"
+            blk["pid"] = pid
             paragraphs.append(Paragraph(
                 id=pid, section=cur.slug, section_title=cur.title,
-                order=len(paragraphs), kind="para",
+                order=len(paragraphs), kind="caption" if is_caption else "para",
                 page=int(blk["page"]),
                 bbox=[blk["x0"], blk["y0"], blk["x1"], blk["y1"]],
                 text=body, n_words=len(body.split()),
@@ -412,15 +472,18 @@ def extract(pdf_path: str, drop_references: bool = True,
             if s.paragraph_ids
             or any(c.parent == s.slug and c.paragraph_ids for c in sections)]
 
+    _anchor_visuals(visuals, pages)
     return PaperDoc(
         title=_guess_title(pages),
         authors=_guess_authors(pages),
         year=_guess_year(pages),
         doi=_guess_doi(paragraphs),
         source_file=pdf_path,
-        n_pages=n_pages,
+        n_pages=len(pages),
         sections=kept,
         paragraphs=paragraphs,
+        previews=previews,
+        visuals=visuals,
     )
 
 

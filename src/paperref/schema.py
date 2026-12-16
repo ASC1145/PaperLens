@@ -31,6 +31,7 @@ class Paragraph(BaseModel):
     order: int                   # 全文顺序（从 0 开始）
     kind: Kind = "para"
     page: int
+    end_page: int = 0  # 跨页段落的末页；0 表示仅在首页
     bbox: List[float] = Field(default_factory=list)
     text: str
     n_words: int = 0
@@ -53,6 +54,28 @@ class Section(BaseModel):
     paragraph_ids: List[str] = Field(default_factory=list)
 
 
+class PagePreview(BaseModel):
+    """按页保存原貌。没有可用正文时仍可阅读。"""
+
+    page: int
+    src: str = Field(repr=False)
+    ocr: bool = False
+    warning: str = ""
+
+
+class Visual(BaseModel):
+    """原页中的图表、独立公式及在正文中的插入位置。"""
+
+    page: int
+    kind: Literal["figure", "table", "formula"]
+    bbox: List[float]
+    src: str = Field(repr=False)
+    anchor_id: str = ""
+    before: bool = False
+    cells: List[List[str]] = Field(default_factory=list)  # 仅保留可确定行列的原生表格
+    latex: str = ""  # 简单独立公式的转写，无法确定时只展示截图
+
+
 class PaperDoc(BaseModel):
     """整篇论文的结构化表示：元数据 + 章节 + 段落。"""
 
@@ -65,6 +88,8 @@ class PaperDoc(BaseModel):
     n_pages: int = 0
     sections: List[Section] = Field(default_factory=list)
     paragraphs: List[Paragraph] = Field(default_factory=list)
+    previews: List[PagePreview] = Field(default_factory=list)
+    visuals: List[Visual] = Field(default_factory=list)
 
     def para(self, pid: str) -> Paragraph:
         """按编号查找段落；不存在时抛出 KeyError。"""
