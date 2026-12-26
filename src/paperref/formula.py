@@ -33,9 +33,10 @@ def _span_text(spans: list[dict]) -> str:
     size = max(s["size"] for s in spans)
     if size <= 0:
         return ""
-    baseline = median(s["origin"][1] for s in spans if s["size"] >= 0.9 * size)
     glyphs = sorted(((c, s["size"]) for s in spans for c in s["chars"]),
                     key=lambda pair: pair[0]["origin"][0])
+    # 以正常字号字符的基线为准：span 原点可能被个别跨基线空格带偏。
+    baseline = median(g["origin"][1] for g, h in glyphs if h >= 0.9 * size)
     parts = []
     right = None
     script = ""

@@ -8,7 +8,7 @@ PaperLens 采用「确定性抽取 + 结构化 LLM 调用 + 模板渲染」的�
 JSON（译文、批注、原文引用片段），从而在保证原文零改写的前提下，
 显著降低模型输出量与端到端耗时。
 
-**默认模型服务商为 DeepSeek**（`deepseek-chat`），配置密钥后即可调用；
+**默认模型服务商为 DeepSeek**（`deepseek-flash`），配置密钥后即可调用；
 同时兼容任意 OpenAI 兼容服务（DeepSeek / 通义 / Moonshot / 智谱 / OpenAI /
 本地 vLLM），可通过参数或环境变量切换。
 
@@ -42,7 +42,7 @@ AnnotationSet           （quote 为原文子串，不含 HTML）
 out/<论文名>.html
 ```
 
-核心约束：**LLM 永不重写英文原文，也不输出 HTML。** 模型只负责：
+模型负责：
 中文译文、原文片段的维度归类、段落与论证骨架的关联。
 
 该设计的收益：

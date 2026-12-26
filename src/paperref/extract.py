@@ -113,7 +113,7 @@ def _page_blocks(page: "fitz.Page", excluded=()) -> List[Block]:
         if excluded:
             # 仅去掉确实落在图表中的行，保留同一文本块中的图注或相邻正文。
             lines = [ln for ln in lines if not any(
-                (fitz.Rect(ln["bbox"]) & area).get_area() > fitz.Rect(ln["bbox"]).get_area() * 0.7
+                abs(fitz.Rect(ln["bbox"]) & area) > abs(fitz.Rect(ln["bbox"])) * 0.7
                 for area in excluded)]
             if not lines:
                 continue

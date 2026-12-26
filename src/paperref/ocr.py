@@ -20,8 +20,8 @@ def needs_ocr(page, blocks) -> bool:
                     if 0.08 < (b["y0"] + b["y1"]) / (2 * bounds.height) < 0.92)
     if len(re.findall(r"[A-Za-z]{2,}", body)) >= 8:
         return False
-    area = sum((fitz.Rect(i["bbox"]) & bounds).get_area() for i in page.get_image_info())
-    return area > bounds.get_area() * (0.3 if not body.strip() else 0.65)
+    area = sum(abs(fitz.Rect(i["bbox"]) & bounds) for i in page.get_image_info())
+    return area > abs(bounds) * (0.3 if not body.strip() else 0.65)
 
 
 def _language_dir(tessdata):
